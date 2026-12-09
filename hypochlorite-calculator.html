@@ -1,4 +1,5 @@
-﻿<html lang="ru">
+<!DOCTYPE html>
+<html lang="ru">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -245,14 +246,21 @@
           <div class="hint">Для марки А по ГОСТ 11086-76 обычно не менее 190 г/дм³ на момент выпуска.</div>
         </div>
 
+        <div class="field">
+          <label for="prodDate">Дата производства реагента (необязательно)</label>
+          <input id="prodDate" type="date">
+          <div class="hint">Расчет концентрации активного вещества: введите дату производства реагента. Если дата указана, срок хранения рассчитывается автоматически (средняя температура хранения все равно указывается вручную). Если поле не заполнено, расчет производится по указанному сроку хранения.</div>
+        </div>
+
         <div class="row">
           <div class="field">
-            <label for="temp">Температура хранения, °C</label>
-            <input id="temp" type="number" step="0.1" value="20">
+            <label for="temp">Температура хранения, °C <span style="color:#b42318">*</span></label>
+            <input id="temp" type="number" step="0.1" value="20" required>
           </div>
           <div class="field">
             <label for="days">Срок хранения, дней</label>
             <input id="days" type="number" min="0" step="1" value="90">
+            <div class="hint" id="daysAutoHint">Если дата производства не указана, введите срок вручную.</div>
           </div>
         </div>
 
@@ -398,14 +406,52 @@
         });
       }
 
+      function daysFromProductionDate(dateStr) {
+        if (!dateStr) return null;
+        const parts = dateStr.split('-');
+        if (parts.length !== 3) return null;
+        const y = Number(parts[0]);
+        const m = Number(parts[1]) - 1;
+        const d = Number(parts[2]);
+        const prod = new Date(y, m, d);
+        if (isNaN(prod.getTime())) return null;
+        const now = new Date();
+        const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+        const diffMs = today - prod;
+        const diffDays = Math.floor(diffMs / 86400000);
+        return Math.max(0, diffDays);
+      }
+
+      function syncDaysFromDate() {
+        const dateStr = $('prodDate').value;
+        const autoDays = daysFromProductionDate(dateStr);
+        const daysInput = $('days');
+        const hint = $('daysAutoHint');
+        if (autoDays !== null) {
+          daysInput.value = String(autoDays);
+          daysInput.readOnly = true;
+          daysInput.style.background = '#f3f6fa';
+          hint.textContent = 'Срок рассчитан автоматически по дате производства: ' + autoDays + ' дн. (от даты производства до сегодня).';
+        } else {
+          daysInput.readOnly = false;
+          daysInput.style.background = '#fff';
+          hint.textContent = 'Если дата производства не указана, введите срок вручную.';
+        }
+        return autoDays;
+      }
+
       function getInputs() {
+        const autoDays = daysFromProductionDate($('prodDate').value);
+        const daysRaw = autoDays !== null ? autoDays : num('days');
         return {
           c0: num('c0'),
           temp: num('temp'),
-          days: num('days'),
+          days: Math.max(0, isFinite(daysRaw) ? Math.round(daysRaw) : NaN),
           step: Math.max(1, Math.round(num('step') || 1)),
           q10: num('q10'),
-          k20: num('k20')
+          k20: num('k20'),
+          prodDate: $('prodDate').value || '',
+          autoDays: autoDays
         };
       }
 
@@ -431,26 +477,33 @@
         return { k, points };
       }
 
-      function validate(inp) {
+            function validate(inp) {
         const errors = [];
         if (!(inp.c0 > 0)) errors.push('Начальная концентрация должна быть больше 0.');
         if (!(inp.days >= 0)) errors.push('Срок хранения не может быть отрицательным.');
+        if (!isFinite(inp.temp)) errors.push('Укажите среднюю температуру хранения (обязательное поле).');
+        if (inp.prodDate) {
+          const d = new Date(inp.prodDate + 'T00:00:00');
+          const now = new Date();
+          const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+          if (isNaN(d.getTime()) || d > today) errors.push('Дата производства некорректна или указана в будущем.');
+        }
         if (!(inp.q10 > 1)) errors.push('Q10 должен быть больше 1.');
         if (!(inp.k20 >= 0)) errors.push('k₂₀ не может быть отрицательным.');
-        if (!isFinite(inp.temp)) errors.push('Укажите температуру.');
         return errors;
       }
-
-      function render() {
+function render() {
+        syncDaysFromDate();
         const inp = getInputs();
         const errors = validate(inp);
         if (errors.length) {
-          $('resC').textContent = 'Ошибка';
-          $('resPct').textContent = '—';
-          $('resLoss').textContent = '—';
-          $('resK').textContent = '—';
-          $('resHalf').textContent = errors[0];
-          $('tableBody').innerHTML = '<tr><td colspan="5" style="text-align:left;color:#b42318;">' + errors[0] + '</td></tr>';
+          resC.textContent = 'Ошибка';
+          resPct.textContent = '—';
+          resLoss.textContent = '—';
+          resK.textContent = '—';
+          resHalf.textContent = errors[0];
+          resCsmall.textContent = 'г/дм³ активного хлора';
+          tableBody.innerHTML = '<tr><td colspan="5" style="text-align:left;color:#b42318;">' + errors[0] + '</td></tr>';
           drawChart([], inp.c0 || 1);
           return;
         }
@@ -461,18 +514,20 @@
         const loss = inp.c0 - cEnd;
         const halfLife = k > 0 ? Math.log(2) / k : Infinity;
 
-        $('resC').textContent = fmt(cEnd, 2);
-        $('resPct').textContent = fmt(pct, 2) + ' %';
-        $('resLoss').textContent = fmt(loss, 2);
-        $('resK').textContent = fmt(k, 5);
-        $('resHalf').textContent = 'период полураспада: ' + (isFinite(halfLife) ? fmt(halfLife, 1) + ' дн.' : 'не распадается');
+        resC.textContent = fmt(cEnd, 2);
+        resPct.textContent = fmt(pct, 2) + ' %';
+        resLoss.textContent = fmt(loss, 2);
+        resK.textContent = fmt(k, 5);
+        resHalf.textContent = 'период полураспада: ' + (isFinite(halfLife) ? fmt(halfLife, 1) + ' дн.' : 'не распадается');
+        resCsmall.textContent = inp.prodDate
+          ? 'г/дм³ активного хлора (расчет по дате производства, срок ' + inp.days + ' дн.)'
+          : 'г/дм³ активного хлора (расчет по указанному сроку хранения)';
 
-        $('resPct').className = 'value ' + (pct >= 85 ? 'good' : pct >= 60 ? 'warn' : 'bad');
+        resPct.className = 'value ' + (pct >= 85 ? 'good' : pct >= 60 ? 'warn' : 'bad');
 
         renderTable(points, inp.c0);
         drawChart(points, inp.c0);
       }
-
       function renderTable(points, c0) {
         const tbody = $('tableBody');
         tbody.innerHTML = '';
@@ -639,19 +694,20 @@
       }
 
       function resetDefaults() {
-        $('c0').value = defaults.c0;
-        $('temp').value = defaults.temp;
-        $('days').value = defaults.days;
-        $('step').value = defaults.step;
-        $('q10').value = defaults.q10;
-        $('k20').value = defaults.k20.toFixed(4);
-        $('c1').value = '';
-        $('t1').value = '';
-        $('temp1').value = '';
-        $('calibMsg').textContent = '';
+        c0.value = defaults.c0;
+        temp.value = defaults.temp;
+        days.value = defaults.days;
+        prodDate.value = '';
+        step.value = defaults.step;
+        q10.value = defaults.q10;
+        k20.value = defaults.k20.toFixed(4);
+        c1.value = '';
+        t1.value = '';
+        temp1.value = '';
+        calibMsg.textContent = '';
+        syncDaysFromDate();
         render();
       }
-
       function downloadCode() {
         const html = '<!DOCTYPE html>\n' + document.documentElement.outerHTML;
         const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
@@ -670,13 +726,24 @@
       $('downloadBtn').addEventListener('click', downloadCode);
       $('calibBtn').addEventListener('click', applyCalibration);
 
-      ['c0','temp','days','step','q10','k20'].forEach((id) => {
+      ['c0','temp','days','step','q10','k20','prodDate'].forEach((id) => {
         $(id).addEventListener('input', render);
         $(id).addEventListener('change', render);
       });
 
+      (function setMaxProdDate() {
+        const now = new Date();
+        const yyyy = now.getFullYear();
+        const mm = String(now.getMonth() + 1).padStart(2, '0');
+        const dd = String(now.getDate()).padStart(2, '0');
+        $('prodDate').max = yyyy + '-' + mm + '-' + dd;
+      })();
+
+      syncDaysFromDate();
       render();
     })();
   </script>
 </body>
 </html>
+
+
